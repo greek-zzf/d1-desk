@@ -1,13 +1,13 @@
 import { loadMailRoute, mailView, parseMailHash, resetMail } from "./mail.js";
-import { kvView, loadKvRoute, parseKvHash, resetKv } from "./kv.js";
-import { loadWorkersRoute, parseWorkersHash, resetWorkers, workersView } from "./workers.js";
+import { billing, billingView, loadBilling, parseBillingHash, resetBilling } from "./billing.js";
 
 const app = document.getElementById("app");
 
 const state = {
   session: null,
-  loginToken: "",
-  showToken: false,
+  loginEmail: "felixzhou.dev@gmail.com",
+  loginCode: "",
+  codeSent: false,
   accounts: null,
   accountId: "",
   error: "",
@@ -104,8 +104,7 @@ export function formatTime(iso) {
 function parseHash() {
   const raw = decodeURIComponent(location.hash.replace(/^#/, "") || "/");
   if (raw === "/mail" || raw.startsWith("/mail/")) return parseMailHash(raw);
-  if (raw === "/kv" || raw.startsWith("/kv/")) return parseKvHash(raw);
-  if (raw === "/workers" || raw.startsWith("/workers/")) return parseWorkersHash(raw);
+  if (raw === "/billing" || raw.startsWith("/billing/")) return parseBillingHash(raw);
   const db = raw.match(/^\/db\/([^/]+)(?:\/(.*))?$/);
   if (!db) return { page: "home" };
   const rest = db[2] || "";
@@ -366,19 +365,19 @@ async function route() {
   state.busy = true;
   render();
   try {
-    if (state.databases.length === 0) await loadDatabases();
-    if (loc.page === "mail") {
+    if (loc.page !== "billing" && loc.page !== "mail" && state.databases.length === 0) await loadDatabases();
+    if (loc.page === "billing") {
+      state.db = null;
+      state.table = null;
+      try {
+        await loadBilling();
+      } catch (err) {
+        billing.error = err.message || "加载账单失败";
+      }
+    } else if (loc.page === "mail") {
       state.db = null;
       state.table = null;
       await loadMailRoute(loc);
-    } else if (loc.page === "kv") {
-      state.db = null;
-      state.table = null;
-      await loadKvRoute(loc);
-    } else if (loc.page === "workers") {
-      state.db = null;
-      state.table = null;
-      await loadWorkersRoute(loc);
     } else if (loc.page === "home") {
       state.db = null;
       state.table = null;
@@ -424,8 +423,7 @@ export async function withBusy(fn) {
 }
 
 const ICONS = {
-  eye: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#7a675f" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>`,
-  eyeOff: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#7a675f" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" x2="22" y1="2" y2="22"/></svg>`,
+  mail: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>`,
   check: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`,
   arrowLeft: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg>`,
   alert: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>`,
@@ -434,16 +432,13 @@ const ICONS = {
 
 const LOGIN_SERVICES = [
   ["D1", "浏览表、改单元格、跑 SQL", "#8fb0ff"],
-  ["KV", "按前缀查 key，读写 value", "#f6b76b"],
-  ["WORKERS", "handlers、bindings、日志", "#7fd3a0"],
+  ["账单", "账单、金额和发票", "#f6b76b"],
   ["邮件", "收发邮件，Agent 起草回复", "#c3a6ff"],
 ];
-const LOGIN_SCOPES = [
-  ["D1", "Edit"],
-  ["Workers KV Storage", "Edit"],
-  ["Workers Scripts", "Read"],
-  ["Workers Observability", "Write"],
-  ["Account Settings", "Read"],
+const LOGIN_POINTS = [
+  "验证码发到指定邮箱",
+  "API Token 只在 Worker Secret",
+  "会话 Cookie 不含 Token",
 ];
 
 function loginView() {
@@ -453,7 +448,9 @@ function loginView() {
         h("span", { class: "term-error-icon", html: ICONS.alert }),
         h("div", { class: "term-error-body" },
           h("div", { class: "term-error-msg" }, state.error),
-          h("div", { class: "term-error-desc" }, "请确认 API Token 未失效，且拥有对应资源权限及 Account Settings Read 权限。"),
+          state.codeSent
+            ? h("div", { class: "term-error-desc" }, "请核对邮箱里的 6 位数字。过期或多次错误后，重新发送。")
+            : null,
         ),
       )
     : null;
@@ -461,7 +458,7 @@ function loginView() {
   const accountPicker = () => h("div", { class: "login-form account-matrix-view" },
     h("div", {},
       h("h2", {}, "选择账号"),
-      h("p", { class: "sub" }, `这个 Token 可以访问 ${state.accounts.length} 个 Cloudflare 账号，选一个进入。`),
+      h("p", { class: "sub" }, `检测到 ${state.accounts.length} 个可用 Cloudflare 账号，选一个进入。`),
     ),
     error,
     h("div", { class: "matrix-list", role: "radiogroup", "aria-label": "Cloudflare 账号" },
@@ -498,74 +495,86 @@ function loginView() {
           state.error = "";
           render();
         },
-      }, h("span", { class: "btn-icon", html: ICONS.arrowLeft }), "更换 Token"),
+      }, h("span", { class: "btn-icon", html: ICONS.arrowLeft }), "返回"),
       h("button", { class: "btn btn-primary", type: "button", disabled: state.busy, onClick: onLogin },
         state.busy ? [h("span", { class: "btn-icon", html: ICONS.spinner }), "进入中…"] : "进入工作台",
       ),
     ),
   );
 
-  const tokenForm = () => h("form", { class: "login-form", onSubmit: onLogin },
+  const emailForm = () => h("form", { class: "login-form", onSubmit: onLogin },
     h("div", {},
-      h("h2", {}, "连接 Cloudflare 账号"),
-      h("p", { class: "sub" }, "粘贴一个 API Token。它只保存在 HttpOnly Cookie 里，不会写入磁盘或仓库。"),
+      h("h2", {}, "登录 D1 Desk"),
+      h("p", { class: "sub" },
+        state.codeSent
+          ? "验证码 10 分钟内有效。换一台电脑时，用同一邮箱再收一次即可。"
+          : "验证码会发到这个邮箱。登录后，其他电脑也可以用同一邮箱进入。",
+      ),
     ),
     error,
     h("div", {},
-      h("label", { class: "lbl", for: "token" }, "API Token"),
+      h("label", { class: "lbl", for: "login-email" }, "登录邮箱"),
       h("div", { class: "token-input-shell" },
+        h("span", { class: "token-prefix-key", html: ICONS.mail }),
         h("input", {
-          id: "token",
-          type: state.showToken ? "text" : "password",
-          autocomplete: "off",
+          id: "login-email",
+          type: "email",
+          autocomplete: "username",
+          inputmode: "email",
           spellcheck: "false",
-          placeholder: "粘贴 Token",
-          value: state.loginToken,
+          placeholder: "you@example.com",
+          value: state.loginEmail,
           onInput: (e) => {
-            state.loginToken = e.target.value.trim();
+            state.loginEmail = e.target.value;
           },
         }),
-        state.loginToken
-          ? h("button", {
-              type: "button",
-              class: "token-suffix-btn",
-              title: "清空",
-              "aria-label": "清空",
-              onClick: () => {
-                state.loginToken = "";
-                render();
-              },
-            }, "×")
-          : null,
-        h("button", {
-          type: "button",
-          class: "token-suffix-btn",
-          title: state.showToken ? "隐藏 Token" : "显示明文",
-          "aria-label": state.showToken ? "隐藏 Token" : "显示明文",
-          onClick: () => {
-            state.showToken = !state.showToken;
-            render();
-          },
-        }, h("span", { class: "btn-icon", html: state.showToken ? ICONS.eye : ICONS.eyeOff })),
       ),
     ),
+    state.codeSent
+      ? h("div", {},
+          h("label", { class: "lbl", for: "login-code" }, "验证码"),
+          h("div", { class: "token-input-shell" },
+            h("input", {
+              id: "login-code",
+              type: "text",
+              inputmode: "numeric",
+              autocomplete: "one-time-code",
+              maxlength: "6",
+              spellcheck: "false",
+              placeholder: "6 位数字",
+              value: state.loginCode,
+              onInput: (e) => {
+                state.loginCode = e.target.value.replace(/\D/g, "").slice(0, 6);
+              },
+            }),
+          ),
+        )
+      : null,
     h("div", { class: "scopes-box" },
-      h("div", { class: "t" }, "需要的权限（按需勾选）"),
+      h("div", { class: "t" }, "换电脑也能登录"),
       h("ul", {},
-        ...LOGIN_SCOPES.map(([name, level]) => h("li", {},
+        ...LOGIN_POINTS.map((text) => h("li", {},
           h("span", { class: "ck", html: ICONS.check }),
-          h("span", {}, name),
-          h("code", {}, level),
+          h("span", {}, text),
         )),
       ),
     ),
     h("button", { class: "btn btn-primary login-submit", type: "submit", disabled: state.busy },
-      state.busy ? [h("span", { class: "btn-icon", html: ICONS.spinner }), "验证中…"] : "进入工作台",
+      state.busy
+        ? [h("span", { class: "btn-icon", html: ICONS.spinner }), state.codeSent ? "登录中…" : "发送中…"]
+        : state.codeSent ? "登录" : "发送验证码",
     ),
-    h("p", { class: "login-foot" },
-      "还没有 Token？",
-      h("a", { href: "https://dash.cloudflare.com/profile/api-tokens", target: "_blank", rel: "noopener" }, "去 Cloudflare 创建"),
-    ),
+    state.codeSent
+      ? h("button", {
+          class: "btn btn-ghost login-resend",
+          type: "button",
+          disabled: state.busy,
+          onClick: (e) => {
+            e.preventDefault();
+            sendLoginCode();
+          },
+        }, "重新发送")
+      : null,
   );
 
   return h("div", { class: "login" },
@@ -576,7 +585,7 @@ function loginView() {
         h("span", { class: "ledger" }, "LEDGER"),
       ),
       h("h1", {}, "你的 Cloudflare 账号，", h("br"), "一个工作台。"),
-      h("p", {}, "D1、Workers KV、Workers 和邮件放在同一处。自托管在你自己的 Workers 上。"),
+      h("p", {}, "D1、账单和邮件放在同一处。自托管在你自己的 Workers 上。"),
       h("div", { class: "login-services" },
         ...LOGIN_SERVICES.map(([kind, text, color]) => h("div", { class: "login-service" },
           h("span", { style: `color:${color}` }, kind),
@@ -584,23 +593,41 @@ function loginView() {
         )),
       ),
     ),
-    h("main", { class: "login-panel" }, isAccountSelect ? accountPicker() : tokenForm()),
+    h("main", { class: "login-panel" }, isAccountSelect ? accountPicker() : emailForm()),
   );
 }
 
-async function onLogin(e) {
-  e?.preventDefault?.();
-  const token = state.loginToken?.trim();
-  if (!token) {
-    state.error = "请输入 Cloudflare API Token";
+async function sendLoginCode() {
+  const email = state.loginEmail.trim();
+  if (!email) {
+    state.error = "请输入邮箱";
     render();
     return;
   }
   await withBusy(async () => {
     state.error = "";
-    const body = state.accounts
-      ? { token, accountId: state.accountId }
-      : { token };
+    await api("/api/login/code", { body: { email } });
+    state.loginEmail = email;
+    state.codeSent = true;
+  });
+}
+
+async function onLogin(e) {
+  e?.preventDefault?.();
+  if (!state.codeSent && !state.accounts) {
+    await sendLoginCode();
+    return;
+  }
+  const email = state.loginEmail.trim();
+  const code = state.loginCode.trim();
+  if (!/^\d{6}$/.test(code)) {
+    state.error = "请输入 6 位验证码";
+    render();
+    return;
+  }
+  await withBusy(async () => {
+    state.error = "";
+    const body = state.accounts ? { email, code, accountId: state.accountId } : { email, code };
     const data = await api("/api/login", { body });
     if (data.needAccount) {
       state.accounts = data.accounts;
@@ -609,6 +636,7 @@ async function onLogin(e) {
     }
     state.session = { accountId: data.accountId, accountName: data.accountName };
     state.accounts = null;
+    state.loginCode = "";
     await loadDatabases();
   });
 }
@@ -637,7 +665,7 @@ function openPalette() {
 function topbar() {
   const hash = location.hash;
   const on = (href) => hash === href || hash.startsWith(`${href}/`);
-  const onD1 = !on("#/mail") && !on("#/kv") && !on("#/workers");
+  const onD1 = !on("#/mail") && !on("#/billing");
   const item = (href, label, active, dot, meta) =>
     h("a", { class: `nav-i${active ? " on" : ""}`, href, "aria-current": active ? "page" : null },
       h("span", { class: "dot", style: `background:${dot}` }),
@@ -671,8 +699,7 @@ function topbar() {
             )
           : null,
       ),
-      h("div", { class: "nav-group" }, item("#/kv", "Workers KV", on("#/kv"), "#d97706")),
-      h("div", { class: "nav-group" }, item("#/workers", "Workers", on("#/workers"), "#16a34a")),
+      h("div", { class: "nav-group" }, item("#/billing", "账单", on("#/billing"), "#d97706")),
       h("div", { class: "nav-group" }, item("#/mail", "邮件", on("#/mail"), "#7a3ff2")),
     ),
     h("div", { class: "top-space" }),
@@ -689,9 +716,8 @@ function topbar() {
 async function logout() {
   await api("/api/logout", { method: "POST" });
   resetMail();
-  resetKv();
-  resetWorkers();
-  Object.assign(state, { session: null, databases: [], db: null, tables: [], table: null, loginToken: "", accounts: null });
+  resetBilling();
+  Object.assign(state, { session: null, databases: [], db: null, tables: [], table: null, loginCode: "", codeSent: false, accounts: null });
   go("/");
   render();
 }
@@ -712,15 +738,10 @@ function homeView() {
         h("h3", {}, "邮箱"),
         h("p", { class: "lede" }, "Email Routing 入站，send_email 出站，元数据进 D1，附件进 R2。"),
       ),
-      h("a", { class: "card", href: "#/kv" },
-        h("div", { class: "kicker" }, "KV"),
-        h("h3", {}, "Workers KV"),
-        h("p", { class: "lede" }, "浏览 Namespace、按前缀列 key、查看与编辑 value。"),
-      ),
-      h("a", { class: "card", href: "#/workers" },
-        h("div", { class: "kicker" }, "WORKERS"),
-        h("h3", {}, "Workers"),
-        h("p", { class: "lede" }, "列出账号下脚本，查看 handlers、bindings、日志与配置。"),
+      h("a", { class: "card", href: "#/billing" },
+        h("div", { class: "kicker" }, "BILLING"),
+        h("h3", {}, "账单"),
+        h("p", { class: "lede" }, "查看这个 Cloudflare 账号已经生成的账单、金额和发票。"),
       ),
     ),
     h("div", { class: "home-head", style: "margin-top:28px" },
@@ -1193,14 +1214,15 @@ function paletteView() {
 function render() {
   const root = h("div", { class: "shell" });
   if (!state.session) {
-    app.replaceChildren(...[loginView(), state.toast ? h("div", { class: `toast ${state.toast.kind}` }, state.toast.message) : null].filter(Boolean));
+    const nodes = [loginView()];
+    if (state.toast) nodes.push(h("div", { class: `toast ${state.toast.kind}` }, state.toast.message));
+    app.replaceChildren(...nodes);
     return;
   }
   const loc = parseHash();
   let body = homeView();
   if (loc.page === "mail") body = mailView();
-  else if (loc.page === "kv") body = kvView();
-  else if (loc.page === "workers") body = workersView();
+  else if (loc.page === "billing") body = billingView();
   else if (state.db) body = workspace();
   root.append(topbar(), body);
   if (state.modal) root.append(modalView());
@@ -1211,8 +1233,7 @@ function render() {
 
 window.addEventListener("hashchange", route);
 window.addEventListener("mail-render", render);
-window.addEventListener("kv-render", render);
-window.addEventListener("workers-render", render);
+window.addEventListener("billing-render", render);
 window.addEventListener("keydown", (e) => {
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
     e.preventDefault();
@@ -1227,6 +1248,12 @@ window.addEventListener("keydown", (e) => {
 
 (async function init() {
   render();
+  try {
+    const cfg = await api("/api/login/config");
+    if (cfg.email) state.loginEmail = cfg.email;
+  } catch {
+    /* keep the default address */
+  }
   await loadSession();
   if (state.session) await route();
   else render();
