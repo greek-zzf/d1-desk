@@ -61,3 +61,12 @@ CREATE TABLE IF NOT EXISTS agent_messages (
 
 CREATE INDEX IF NOT EXISTS idx_agent_messages_mailbox
   ON agent_messages (mailbox_id, created_at);
+
+CREATE TABLE IF NOT EXISTS mail_domains (
+  domain TEXT PRIMARY KEY,
+  zone_id TEXT,
+  zone_name TEXT,
+  routing_enabled INTEGER NOT NULL DEFAULT 0,
+  sending_enabled INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL
+);

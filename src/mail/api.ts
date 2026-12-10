@@ -1,5 +1,16 @@
 import { json } from "../auth";
 import {
+  CfApiError,
+  enableEmailRouting,
+  enableEmailRoutingDns,
+  enableEmailSendingDomain,
+  getEmailRoutingSettings,
+  listEmailSendingSubdomains,
+  listZones,
+  setEmailRoutingCatchAllWorker,
+  type CfZone,
+} from "../cf";
+import {
   SenderValidationError,
   allowedAddresses,
   asList,
@@ -22,6 +33,7 @@ import {
   createEmail,
   createMailbox,
   deleteEmail,
+  deleteMailDomain,
   ensureSchema,
   getAttachment,
   getEmail,
@@ -30,12 +42,14 @@ import {
   listAgentMessages,
   listEmails,
   listFolders,
+  listMailDomains,
   listMailboxes,
   mailboxExists,
   markThreadRead,
   moveEmail,
   updateEmail,
   updateMailboxSettings,
+  upsertMailDomain,
 } from "./store";
 
 type SendBody = {
@@ -62,11 +76,20 @@ function mailReady(env: Env): env is Env & { MAIL: D1Database; MAIL_BUCKET: R2Bu
   return Boolean(env.MAIL && env.MAIL_BUCKET);
 }
 
+const WORKER_NAME = "d1-desk";
+const DOMAIN_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
+
+export type CfContext = {
+  token: string;
+  accountId: string;
+};
+
 export async function handleMailApi(
   request: Request,
   env: Env,
   url: URL,
   ctx: ExecutionContext,
+  cf?: CfContext,
 ): Promise<Response> {
   if (!mailReady(env)) {
     return json({ error: "Mail is not configured (MAIL D1 / MAIL_BUCKET missing)" }, { status: 501 });
@@ -77,10 +100,29 @@ export async function handleMailApi(
   const method = request.method;
 
   if (method === "GET" && path === "/api/mail/config") {
+    const dbDomains = await listMailDomains(env.MAIL);
+    const merged = Array.from(
+      new Set([...dbDomains.map((d) => d.domain), ...allowedAddresses(env.DOMAINS)]),
+    ).sort();
     return json({
-      domains: allowedAddresses(env.DOMAINS),
+      domains: merged,
       emailAddresses: allowedAddresses(env.EMAIL_ADDRESSES),
     });
+  }
+
+  if (method === "GET" && path === "/api/mail/domains") {
+    return handleListDomains(env, cf);
+  }
+
+  if (method === "POST" && path === "/api/mail/domains") {
+    return handleAddDomain(request, env, cf);
+  }
+
+  const domMatch = path.match(/^\/api\/mail\/domains\/([^/]+)$/);
+  if (method === "DELETE" && domMatch) {
+    const domain = decodeURIComponent(domMatch[1]).trim().toLowerCase();
+    const deleted = await deleteMailDomain(env.MAIL, domain);
+    return deleted ? json({ ok: true }) : json({ error: "Domain not found" }, { status: 404 });
   }
 
   if (method === "GET" && path === "/api/mail/mailboxes") {
@@ -359,5 +401,176 @@ function prepareSend(mailboxId: string, body: SendBody) {
       ]),
     },
   };
+}
+
+async function handleListDomains(env: EnvWithMail, cf?: CfContext): Promise<Response> {
+  const dbRows = await listMailDomains(env.MAIL);
+  const byDomain = new Map<
+    string,
+    {
+      domain: string;
+      zoneId: string | null;
+      zoneName: string | null;
+      routingEnabled: boolean;
+      sendingEnabled: boolean;
+      source: "db" | "env";
+      createdAt: string | null;
+    }
+  >();
+
+  for (const row of dbRows) {
+    byDomain.set(row.domain, {
+      domain: row.domain,
+      zoneId: row.zone_id,
+      zoneName: row.zone_name,
+      routingEnabled: row.routing_enabled,
+      sendingEnabled: row.sending_enabled,
+      source: "db",
+      createdAt: row.created_at,
+    });
+  }
+  for (const d of allowedAddresses(env.DOMAINS)) {
+    if (!byDomain.has(d)) {
+      byDomain.set(d, {
+        domain: d,
+        zoneId: null,
+        zoneName: null,
+        routingEnabled: true,
+        sendingEnabled: true,
+        source: "env",
+        createdAt: null,
+      });
+    }
+  }
+
+  let zones: CfZone[] = [];
+  let zonesError: string | null = null;
+  if (cf?.token && cf?.accountId) {
+    try {
+      zones = (await listZones(cf.token, cf.accountId))
+        .filter((z) => z.status === "active")
+        .sort((a, b) => a.name.localeCompare(b.name));
+    } catch (err) {
+      zonesError = err instanceof Error ? err.message : "无法读取 Cloudflare 域名列表";
+    }
+  }
+
+  const domains = Array.from(byDomain.values()).sort((a, b) => a.domain.localeCompare(b.domain));
+  return json({ domains, zones, zonesError });
+}
+
+function findMatchingZone(zones: CfZone[], domain: string, zoneId?: string): CfZone | undefined {
+  if (zoneId) return zones.find((z) => z.id === zoneId);
+  return zones
+    .filter((z) => domain === z.name || domain.endsWith(`.${z.name}`))
+    .sort((a, b) => b.name.length - a.name.length)[0];
+}
+
+async function handleAddDomain(request: Request, env: EnvWithMail, cf?: CfContext): Promise<Response> {
+  const body = (await request.json()) as {
+    domain?: string;
+    zoneId?: string;
+    setupCloudflare?: boolean;
+  };
+  const domain = body.domain?.trim().toLowerCase().replace(/^@+/, "");
+  if (!domain || !DOMAIN_RE.test(domain)) {
+    return json({ error: "请输入有效的域名，例如 example.com 或 mail.example.com" }, { status: 400 });
+  }
+
+  const setupCloudflare = body.setupCloudflare !== false;
+  const warnings: string[] = [];
+  let zoneId: string | null = body.zoneId?.trim() || null;
+  let zoneName: string | null = null;
+  let routingEnabled = false;
+  let sendingEnabled = false;
+
+  if (setupCloudflare) {
+    if (!cf?.token || !cf?.accountId) {
+      return json({ error: "缺少 Cloudflare API Token，无法自动配置域名" }, { status: 500 });
+    }
+
+    let matchedZone: CfZone | undefined;
+    try {
+      const zones = await listZones(cf.token, cf.accountId);
+      matchedZone = findMatchingZone(zones, domain, zoneId ?? undefined);
+      if (matchedZone) {
+        zoneId = matchedZone.id;
+        zoneName = matchedZone.name;
+      } else {
+        warnings.push(`账号下未找到匹配 ${domain} 的 Cloudflare Zone，仅保存域名到本地列表。`);
+      }
+    } catch (err) {
+      warnings.push(err instanceof Error ? err.message : "读取 Cloudflare Zone 失败");
+    }
+
+    if (matchedZone) {
+      // 1. 开启 Email Routing 并配置 catch-all 指向 d1-desk Worker
+      try {
+        const settings = await getEmailRoutingSettings(cf.token, matchedZone.id).catch(() => null);
+        if (!settings?.enabled) {
+          try {
+            await enableEmailRoutingDns(cf.token, matchedZone.id);
+          } catch {
+            // 若 DNS 已存在，继续尝试启用路由
+          }
+          await enableEmailRouting(cf.token, matchedZone.id).catch(() => null);
+        }
+        await setEmailRoutingCatchAllWorker(cf.token, matchedZone.id, WORKER_NAME);
+        routingEnabled = true;
+      } catch (err) {
+        const msg =
+          err instanceof CfApiError && (err.status === 401 || err.status === 403)
+            ? "Email Routing 配置权限不足，请给 Token 加上 Zone · Email Routing Rules · Edit 和 Zone · DNS · Edit。"
+            : err instanceof Error
+              ? `Email Routing 配置失败：${err.message}`
+              : "Email Routing 配置失败";
+        warnings.push(msg);
+      }
+
+      // 2. 开启 Email Sending（支持根域名和子域名）
+      try {
+        const existing = await listEmailSendingSubdomains(cf.token, matchedZone.id);
+        const found = existing.find((s) => s.name?.toLowerCase() === domain);
+        if (found?.enabled) {
+          sendingEnabled = true;
+        } else {
+          const created = await enableEmailSendingDomain(cf.token, matchedZone.id, domain);
+          sendingEnabled = created.enabled !== false;
+        }
+      } catch (err) {
+        const msg =
+          err instanceof CfApiError && (err.status === 401 || err.status === 403)
+            ? "Email Sending 开通权限不足（可在 Cloudflare 后台 Email Service 手动开通发信）。"
+            : err instanceof Error
+              ? `Email Sending 开通失败：${err.message}`
+              : "Email Sending 开通失败";
+        warnings.push(msg);
+      }
+    }
+  }
+
+  const saved = await upsertMailDomain(env.MAIL, {
+    domain,
+    zoneId,
+    zoneName,
+    routingEnabled,
+    sendingEnabled,
+  });
+
+  return json(
+    {
+      domain: {
+        domain: saved.domain,
+        zoneId: saved.zone_id,
+        zoneName: saved.zone_name,
+        routingEnabled: saved.routing_enabled,
+        sendingEnabled: saved.sending_enabled,
+        source: "db" as const,
+        createdAt: saved.created_at,
+      },
+      warnings,
+    },
+    { status: 201 },
+  );
 }
 

@@ -103,6 +103,14 @@ const SCHEMA_SQL = [
     created_at TEXT NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS idx_agent_messages_mailbox ON agent_messages (mailbox_id, created_at)`,
+  `CREATE TABLE IF NOT EXISTS mail_domains (
+    domain TEXT PRIMARY KEY,
+    zone_id TEXT,
+    zone_name TEXT,
+    routing_enabled INTEGER NOT NULL DEFAULT 0,
+    sending_enabled INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+  )`,
 ];
 
 let schemaReady: Promise<void> | null = null;
@@ -576,6 +584,84 @@ export async function saveAgentMessage(db: D1Database, message: AgentChatMessage
 
 export async function clearAgentMessages(db: D1Database, mailboxId: string) {
   await db.prepare("DELETE FROM agent_messages WHERE mailbox_id = ?").bind(mailboxId).run();
+}
+
+export type MailDomainRow = {
+  domain: string;
+  zone_id: string | null;
+  zone_name: string | null;
+  routing_enabled: boolean;
+  sending_enabled: boolean;
+  created_at: string;
+};
+
+export async function listMailDomains(db: D1Database): Promise<MailDomainRow[]> {
+  const { results } = await db
+    .prepare(
+      "SELECT domain, zone_id, zone_name, routing_enabled, sending_enabled, created_at FROM mail_domains ORDER BY domain ASC",
+    )
+    .all<{
+      domain: string;
+      zone_id: string | null;
+      zone_name: string | null;
+      routing_enabled: number;
+      sending_enabled: number;
+      created_at: string;
+    }>();
+  return (results ?? []).map((r) => ({
+    domain: r.domain,
+    zone_id: r.zone_id,
+    zone_name: r.zone_name,
+    routing_enabled: boolish(r.routing_enabled),
+    sending_enabled: boolish(r.sending_enabled),
+    created_at: r.created_at,
+  }));
+}
+
+export async function upsertMailDomain(
+  db: D1Database,
+  row: {
+    domain: string;
+    zoneId?: string | null;
+    zoneName?: string | null;
+    routingEnabled: boolean;
+    sendingEnabled: boolean;
+  },
+): Promise<MailDomainRow> {
+  const domain = row.domain.trim().toLowerCase();
+  const now = new Date().toISOString();
+  await db
+    .prepare(
+      `INSERT INTO mail_domains (domain, zone_id, zone_name, routing_enabled, sending_enabled, created_at)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT(domain) DO UPDATE SET
+         zone_id = COALESCE(excluded.zone_id, mail_domains.zone_id),
+         zone_name = COALESCE(excluded.zone_name, mail_domains.zone_name),
+         routing_enabled = excluded.routing_enabled,
+         sending_enabled = excluded.sending_enabled`,
+    )
+    .bind(
+      domain,
+      row.zoneId ?? null,
+      row.zoneName ?? null,
+      row.routingEnabled ? 1 : 0,
+      row.sendingEnabled ? 1 : 0,
+      now,
+    )
+    .run();
+  return {
+    domain,
+    zone_id: row.zoneId ?? null,
+    zone_name: row.zoneName ?? null,
+    routing_enabled: row.routingEnabled,
+    sending_enabled: row.sendingEnabled,
+    created_at: now,
+  };
+}
+
+export async function deleteMailDomain(db: D1Database, domain: string): Promise<boolean> {
+  const res = await db.prepare("DELETE FROM mail_domains WHERE domain = ?").bind(domain.trim().toLowerCase()).run();
+  return (res.meta.changes ?? 0) > 0;
 }
 
 function parseTools(raw: string | null) {

@@ -199,3 +199,113 @@ export async function listBillingHistory(
     total: info?.total_count ?? items.length,
   };
 }
+
+export type CfZone = {
+  id: string;
+  name: string;
+  status: string;
+};
+
+export type EmailRoutingSettings = {
+  enabled: boolean;
+  name?: string;
+  status?: string;
+};
+
+export type EmailRoutingCatchAll = {
+  enabled: boolean;
+  name?: string;
+  actions: { type: string; value?: string[] }[];
+  matchers: { type: string }[];
+};
+
+export type EmailSendingSubdomain = {
+  tag?: string;
+  id?: string;
+  name: string;
+  enabled: boolean;
+  status?: string;
+};
+
+export async function listZones(token: string, accountId: string): Promise<CfZone[]> {
+  const all: CfZone[] = [];
+  let page = 1;
+  for (;;) {
+    const res = await fetch(
+      `${CF_API}/zones?account.id=${encodeURIComponent(accountId)}&page=${page}&per_page=50`,
+      { headers: { Authorization: `Bearer ${token}` } },
+    );
+    const body = (await res.json()) as CfEnvelope<CfZone[]>;
+    if (!res.ok || !body.success) {
+      const raw = body.errors?.map((e) => e.message).filter(Boolean).join("; ") || `Cloudflare API ${res.status}`;
+      const message =
+        res.status === 401 || res.status === 403
+          ? "Token 缺少域名读取权限。请给 Token 加上 Zone · Zone · Read。"
+          : raw;
+      throw new CfApiError(res.status, message);
+    }
+    all.push(...(body.result ?? []).map((z) => ({ id: z.id, name: z.name, status: z.status })));
+    const info = body.result_info;
+    if (!info || page * info.per_page >= info.total_count) break;
+    page += 1;
+    if (page > 20) break;
+  }
+  return all;
+}
+
+export async function getEmailRoutingSettings(token: string, zoneId: string): Promise<EmailRoutingSettings> {
+  return cfFetch<EmailRoutingSettings>(token, `/zones/${zoneId}/email/routing`);
+}
+
+export async function enableEmailRoutingDns(token: string, zoneId: string): Promise<unknown> {
+  return cfFetch<unknown>(token, `/zones/${zoneId}/email/routing/dns`, {
+    method: "POST",
+    body: JSON.stringify({}),
+  });
+}
+
+export async function enableEmailRouting(token: string, zoneId: string): Promise<EmailRoutingSettings> {
+  return cfFetch<EmailRoutingSettings>(token, `/zones/${zoneId}/email/routing/enable`, {
+    method: "POST",
+    body: JSON.stringify({}),
+  });
+}
+
+export async function getEmailRoutingCatchAll(token: string, zoneId: string): Promise<EmailRoutingCatchAll> {
+  return cfFetch<EmailRoutingCatchAll>(token, `/zones/${zoneId}/email/routing/rules/catch_all`);
+}
+
+export async function setEmailRoutingCatchAllWorker(
+  token: string,
+  zoneId: string,
+  workerName: string,
+): Promise<EmailRoutingCatchAll> {
+  return cfFetch<EmailRoutingCatchAll>(token, `/zones/${zoneId}/email/routing/rules/catch_all`, {
+    method: "PUT",
+    body: JSON.stringify({
+      actions: [{ type: "worker", value: [workerName] }],
+      matchers: [{ type: "all" }],
+      enabled: true,
+      name: `${workerName} catch-all`,
+    }),
+  });
+}
+
+export async function listEmailSendingSubdomains(
+  token: string,
+  zoneId: string,
+): Promise<EmailSendingSubdomain[]> {
+  const result = await cfFetch<EmailSendingSubdomain[]>(token, `/zones/${zoneId}/email/sending/subdomains`);
+  return result ?? [];
+}
+
+export async function enableEmailSendingDomain(
+  token: string,
+  zoneId: string,
+  domain: string,
+): Promise<EmailSendingSubdomain> {
+  return cfFetch<EmailSendingSubdomain>(token, `/zones/${zoneId}/email/sending/subdomains`, {
+    method: "POST",
+    body: JSON.stringify({ name: domain }),
+  });
+}

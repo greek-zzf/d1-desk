@@ -34,6 +34,10 @@ pnpm exec wrangler secret put CF_API_TOKEN
    - Account · D1 · Edit
    - Account · Billing · Read（查看账单）
    - Account · Account Settings · Read
+   - Zone · Zone · Read（读取账号域名列表，用于系统内一键接入域名）
+   - Zone · Email Routing Rules · Edit（自动配置 catch-all 指向 `d1-desk`）
+   - Zone · DNS · Edit（开启 Email Routing 时自动添加 MX/SPF 记录）
+   - Zone · Email Sending · Edit（可选，自动开通新域名发信）
 4. 创建后复制一次，贴进 D1 Desk
 
 ## 部署到 Workers
@@ -57,8 +61,8 @@ openssl rand -base64 32
 
 ## 邮件
 
-1. `wrangler.jsonc` 的 `vars.DOMAINS` 现为 `mail.felix.garden`。可选 `EMAIL_ADDRESSES` 限制允许创建的地址，逗号分隔。
-2. 域名开启 [Email Routing](https://developers.cloudflare.com/email-routing/)，建一条 **catch-all → 这个 Worker** 的规则。
+1. `wrangler.jsonc` 的 `vars.DOMAINS` 现为默认域名 `mail.felix.garden`。后续新增域名可直接在 **邮件 → 域名管理** 中选择 Cloudflare 域名一键接入（自动开启 Email Routing、配置 catch-all → `d1-desk` 并尝试开启 Email Sending），无需修改 `wrangler.jsonc` 或重新部署。
+2. 可选 `EMAIL_ADDRESSES` 限制允许创建的地址，逗号分隔。
 3. 开启 [Email Sending](https://developers.cloudflare.com/email-service/)，才能对外发信（任意收件人需要 Workers Paid）。
 4. 部署后登录 D1 Desk → **邮件** → 新建邮箱（例如 `hello@example.com`）。没建邮箱的地址会被忽略。
 5. 邮件页右侧是 **Agent**（Workers AI）。新邮件会自动起草回复到草稿箱，不会直接发送。需要 Workers AI 额度（免费套餐有每日 neurons）。

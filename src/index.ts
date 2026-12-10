@@ -82,7 +82,10 @@ async function handleApi(request: Request, env: Env, url: URL, ctx: ExecutionCon
 
   try {
     if (path.startsWith("/api/mail")) {
-      return await handleMailApi(request, env, url, ctx);
+      return await handleMailApi(request, env, url, ctx, {
+        token: session.token,
+        accountId: session.accountId,
+      });
     }
 
     if (method === "GET" && path === "/api/billing/history") {

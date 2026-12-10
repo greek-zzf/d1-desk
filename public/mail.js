@@ -22,7 +22,17 @@ export const mail = {
   compose: null,
   createOpen: false,
   createEmail: "",
+  createDomain: "",
   createName: "",
+  domainsOpen: false,
+  domainsLoading: false,
+  domainsList: [],
+  zones: [],
+  zonesError: "",
+  domainZoneId: "",
+  domainSub: "",
+  domainManual: "",
+  domainWarnings: [],
   agentOpen: false,
   agentMessages: [],
   agentInput: "",
@@ -44,6 +54,11 @@ export function resetMail() {
     thread: [],
     compose: null,
     createOpen: false,
+    domainsOpen: false,
+    domainsList: [],
+    zones: [],
+    zonesError: "",
+    domainWarnings: [],
     agentOpen: false,
     agentMessages: [],
     agentInput: "",
@@ -138,6 +153,7 @@ export function mailView() {
     mail.selected ? letterOverlay() : null,
     mail.compose ? composeModal() : null,
     mail.createOpen ? createModal() : null,
+    mail.domainsOpen ? domainsModal() : null,
     mail.settingsOpen ? settingsModal() : null,
   );
 }
@@ -149,7 +165,8 @@ function mailboxSide() {
       h("h2", {}, "邮箱"),
     ),
     h("div", { class: "side-tools" },
-      h("button", { class: "btn btn-primary btn-wide", onClick: () => { mail.createOpen = true; renderApp(); } }, "新建邮箱"),
+      h("button", { class: "btn btn-primary btn-wide", onClick: openCreateModal }, "新建邮箱"),
+      h("button", { class: "btn btn-wide", onClick: openDomainsModal }, "域名管理"),
       mail.mailboxId
         ? h("button", { class: "btn btn-wide", onClick: openSettings }, "Agent 设置")
         : null,
@@ -290,7 +307,7 @@ function listPane() {
               : "先创建一个邮箱地址，再把域名 Email Routing 的 catch-all 指到这个 Worker。"),
             mail.mailboxId
               ? null
-              : h("button", { class: "btn btn-primary", onClick: () => { mail.createOpen = true; renderApp(); } }, "新建邮箱"),
+              : h("button", { class: "btn btn-primary", onClick: openCreateModal }, "新建邮箱"),
           )
         : mailRows(mail.emails),
     ),
@@ -327,7 +344,7 @@ function bindMailKeys() {
   mailKeysBound = true;
   window.addEventListener("keydown", (e) => {
     if (e.key !== "Escape") return;
-    if (mail.compose || mail.createOpen || mail.settingsOpen) return;
+    if (mail.compose || mail.createOpen || mail.domainsOpen || mail.settingsOpen) return;
     if (!mail.selected) return;
     const tag = document.activeElement?.tagName;
     if (tag === "INPUT" || tag === "TEXTAREA" || document.activeElement?.isContentEditable) {
@@ -804,9 +821,19 @@ function composeModal() {
   );
 }
 
+function openCreateModal() {
+  mail.createOpen = true;
+  if (!mail.createDomain && mail.config.domains?.length) {
+    mail.createDomain = mail.config.domains[0];
+  }
+  renderApp();
+}
+
 function createModal() {
-  const hint = mail.config.domains?.length
-    ? `地址需要落在：${mail.config.domains.join(", ")}`
+  const domains = mail.config.domains || [];
+  const activeDomain = mail.createDomain || domains[0] || "";
+  const hint = domains.length
+    ? "输入邮箱前缀并选择域名，或直接输入完整地址。需要新域名请先点左侧「域名管理」。"
     : "填完整邮箱地址，例如 hello@mail.felix.garden";
   return h("div", { class: "modal-back", onClick: (e) => { if (e.target === e.currentTarget) { mail.createOpen = false; renderApp(); } } },
     h("div", { class: "modal" },
@@ -814,11 +841,24 @@ function createModal() {
       h("p", { class: "lede" }, hint),
       h("div", { class: "field" },
         h("label", {}, "邮箱地址"),
-        h("input", {
-          placeholder: "hello@mail.felix.garden",
-          value: mail.createEmail,
-          onInput: (e) => { mail.createEmail = e.target.value; },
-        }),
+        domains.length
+          ? h("div", { class: "domain-email-row" },
+              h("input", {
+                placeholder: "hello",
+                value: mail.createEmail,
+                onInput: (e) => { mail.createEmail = e.target.value; },
+              }),
+              h("span", { class: "domain-at" }, "@"),
+              h("select", {
+                value: activeDomain,
+                onChange: (e) => { mail.createDomain = e.target.value; },
+              }, ...domains.map((d) => h("option", { value: d, selected: d === activeDomain }, d))),
+            )
+          : h("input", {
+              placeholder: "hello@mail.felix.garden",
+              value: mail.createEmail,
+              onInput: (e) => { mail.createEmail = e.target.value; },
+            }),
       ),
       h("div", { class: "field" },
         h("label", {}, "显示名"),
@@ -837,9 +877,12 @@ function createModal() {
 }
 
 async function submitCreate() {
+  const raw = mail.createEmail.trim();
+  const domain = mail.createDomain || mail.config.domains?.[0] || "";
+  const email = raw.includes("@") ? raw : domain ? `${raw}@${domain}` : raw;
   await withBusy(async () => {
     const data = await api("/api/mail/mailboxes", {
-      body: { email: mail.createEmail.trim(), name: mail.createName.trim() || mail.createEmail.trim() },
+      body: { email, name: mail.createName.trim() || email },
     });
     mail.createOpen = false;
     mail.createEmail = "";
@@ -848,6 +891,176 @@ async function submitCreate() {
     toast("邮箱已创建");
     go(`/mail/${encodeURIComponent(data.mailbox.id)}/inbox`);
   });
+}
+
+async function refreshDomains() {
+  mail.domainsLoading = true;
+  renderApp();
+  try {
+    const [data, cfg] = await Promise.all([
+      api("/api/mail/domains"),
+      api("/api/mail/config").catch(() => mail.config),
+    ]);
+    mail.domainsList = data.domains || [];
+    mail.zones = data.zones || [];
+    mail.zonesError = data.zonesError || "";
+    mail.config = cfg;
+    if (!mail.domainZoneId && mail.zones.length > 0) {
+      mail.domainZoneId = mail.zones[0].id;
+    }
+    if (mail.config.domains?.length && !mail.config.domains.includes(mail.createDomain)) {
+      mail.createDomain = mail.config.domains[0];
+    }
+  } finally {
+    mail.domainsLoading = false;
+    renderApp();
+  }
+}
+
+async function openDomainsModal() {
+  mail.domainsOpen = true;
+  mail.domainWarnings = [];
+  renderApp();
+  await refreshDomains().catch((err) => toast(err.message || "加载域名失败", "error"));
+}
+
+function resolvedNewDomain() {
+  const zone = mail.zones.find((z) => z.id === mail.domainZoneId);
+  if (zone) {
+    const sub = mail.domainSub.trim().toLowerCase().replace(/^\.+|\.+$/g, "");
+    return sub ? `${sub}.${zone.name}` : zone.name;
+  }
+  return mail.domainManual.trim().toLowerCase();
+}
+
+async function submitAddDomain(override) {
+  const domain = override?.domain ?? resolvedNewDomain();
+  const zoneId = override?.zoneId ?? (mail.zones.find((z) => z.id === mail.domainZoneId)?.id || undefined);
+  if (!domain) {
+    toast("请选择或输入域名", "error");
+    return;
+  }
+  mail.domainWarnings = [];
+  await withBusy(async () => {
+    const data = await api("/api/mail/domains", {
+      method: "POST",
+      body: { domain, zoneId, setupCloudflare: true },
+    });
+    mail.domainWarnings = data.warnings || [];
+    if (!override) {
+      mail.domainSub = "";
+      mail.domainManual = "";
+    }
+    await refreshDomains();
+    if (mail.domainWarnings.length > 0) {
+      toast("域名已保存，部分 Cloudflare 配置需要注意");
+    } else {
+      toast(`已接入 ${domain}`);
+    }
+  });
+}
+
+async function removeDomain(domain) {
+  await withBusy(async () => {
+    await api(`/api/mail/domains/${encodeURIComponent(domain)}`, { method: "DELETE" });
+    await refreshDomains();
+    toast(`已移除 ${domain}`);
+  });
+}
+
+function domainsModal() {
+  const preview = resolvedNewDomain();
+  return h("div", {
+    class: "modal-back",
+    onClick: (e) => { if (e.target === e.currentTarget) { mail.domainsOpen = false; renderApp(); } },
+  },
+    h("div", { class: "modal modal-wide" },
+      h("h3", {}, "域名管理"),
+      h("p", { class: "lede" }, "选择 Cloudflare 域名一键开启 Email Routing（catch-all → d1-desk）与 Email Sending，无需改代码或重新部署。"),
+      mail.domainsLoading && mail.domainsList.length === 0
+        ? h("div", { class: "side-empty" }, "正在读取域名…")
+        : h("div", { class: "domain-list" },
+            mail.domainsList.length === 0
+              ? h("div", { class: "side-empty" }, "暂无已接入域名。")
+              : mail.domainsList.map((d) =>
+                  h("div", { class: "domain-row" },
+                    h("div", { class: "domain-info" },
+                      h("div", { class: "domain-name" }, d.domain),
+                      h("div", { class: "domain-badges" },
+                        h("span", { class: `domain-tag ${d.routingEnabled ? "ok" : "warn"}` }, d.routingEnabled ? "收信已开" : "收信未配"),
+                        h("span", { class: `domain-tag ${d.sendingEnabled ? "ok" : "warn"}` }, d.sendingEnabled ? "发信已开" : "发信未配"),
+                        d.source === "env" ? h("span", { class: "domain-tag" }, "wrangler 默认") : null,
+                      ),
+                    ),
+                    h("div", { class: "domain-actions" },
+                      h("button", {
+                        class: "btn btn-sm",
+                        onClick: () => submitAddDomain({ domain: d.domain, zoneId: d.zoneId || undefined }),
+                      }, "重新同步"),
+                      d.source === "db"
+                        ? h("button", {
+                            class: "btn btn-sm",
+                            onClick: () => removeDomain(d.domain),
+                          }, "移除")
+                        : null,
+                    ),
+                  ),
+                ),
+          ),
+      h("div", { class: "domain-add" },
+        h("div", { class: "kicker", style: "margin-bottom:10px" }, "接入新域名"),
+        mail.zones.length > 0
+          ? [
+              h("div", { class: "domain-add-grid" },
+                h("div", { class: "field" },
+                  h("label", {}, "子域名前缀（可选）"),
+                  h("input", {
+                    placeholder: "留空用根域名，如 mail",
+                    value: mail.domainSub,
+                    onInput: (e) => {
+                      mail.domainSub = e.target.value;
+                      const el = document.getElementById("domain-preview-val");
+                      if (el) el.textContent = resolvedNewDomain();
+                    },
+                  }),
+                ),
+                h("div", { class: "field" },
+                  h("label", {}, "Cloudflare 域名"),
+                  h("select", {
+                    value: mail.domainZoneId,
+                    onChange: (e) => {
+                      mail.domainZoneId = e.target.value;
+                      const el = document.getElementById("domain-preview-val");
+                      if (el) el.textContent = resolvedNewDomain();
+                    },
+                  }, ...mail.zones.map((z) => h("option", { value: z.id, selected: z.id === mail.domainZoneId }, z.name))),
+                ),
+              ),
+              preview ? h("p", { class: "domain-preview" }, `将接入：`, h("strong", { id: "domain-preview-val" }, preview)) : null,
+            ]
+          : [
+              mail.zonesError
+                ? h("div", { class: "domain-warn" }, mail.zonesError)
+                : null,
+              h("div", { class: "field" },
+                h("label", {}, "域名"),
+                h("input", {
+                  placeholder: "example.com 或 mail.example.com",
+                  value: mail.domainManual,
+                  onInput: (e) => { mail.domainManual = e.target.value; },
+                }),
+              ),
+            ],
+        mail.domainWarnings.length > 0
+          ? h("div", { class: "domain-warn" }, ...mail.domainWarnings.map((w) => h("div", {}, `• ${w}`)))
+          : null,
+      ),
+      h("div", { class: "modal-actions" },
+        h("button", { class: "btn", onClick: () => { mail.domainsOpen = false; renderApp(); } }, "关闭"),
+        h("button", { class: "btn btn-primary", onClick: () => submitAddDomain() }, "接入并配置 Cloudflare"),
+      ),
+    ),
+  );
 }
 
 async function filesToAttachments(files) {
