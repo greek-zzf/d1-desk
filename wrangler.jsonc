@@ -17,8 +17,11 @@
     "logs": { "head_sampling_rate": 1 }
   },
   "vars": {
-    "DOMAINS": "",
-    "EMAIL_ADDRESSES": ""
+    "DOMAINS": "mail.felix.garden",
+    "EMAIL_ADDRESSES": "",
+    "LOGIN_EMAIL": "felixzhou.dev@gmail.com",
+    "MAIL_FROM": "noreply@mail.felix.garden",
+    "CF_ACCOUNT_ID": "a5256c98cf896fab67b402951c596dc8"
   },
   "send_email": [
     {
@@ -43,15 +46,6 @@
       "bucket_name": "agentic-inbox"
     }
   ],
-  "durable_objects": {
-    "bindings": [
-      {
-        "name": "OLD_MAILBOX",
-        "class_name": "MailboxDO",
-        "script_name": "agentic-inbox"
-      }
-    ]
-  },
   "ai": {
     "binding": "AI",
     "remote": true

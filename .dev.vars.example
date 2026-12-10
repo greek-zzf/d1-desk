@@ -1,3 +1,9 @@
 # Cookie signing secret. Any long random string is fine.
 # openssl rand -base64 32
 AUTH_SECRET=replace-me-with-a-long-random-string
+
+# Cloudflare API token for D1, KV, and Workers. Stays on the server.
+CF_API_TOKEN=
+
+# Optional override. Default is noreply@mail.felix.garden in wrangler.jsonc.
+MAIL_FROM=noreply@mail.felix.garden

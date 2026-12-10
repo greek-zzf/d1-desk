@@ -807,7 +807,7 @@ function composeModal() {
 function createModal() {
   const hint = mail.config.domains?.length
     ? `地址需要落在：${mail.config.domains.join(", ")}`
-    : "填完整邮箱地址，例如 hello@yourdomain.com";
+    : "填完整邮箱地址，例如 hello@mail.felix.garden";
   return h("div", { class: "modal-back", onClick: (e) => { if (e.target === e.currentTarget) { mail.createOpen = false; renderApp(); } } },
     h("div", { class: "modal" },
       h("h3", {}, "新建邮箱"),
@@ -815,7 +815,7 @@ function createModal() {
       h("div", { class: "field" },
         h("label", {}, "邮箱地址"),
         h("input", {
-          placeholder: "hello@yourdomain.com",
+          placeholder: "hello@mail.felix.garden",
           value: mail.createEmail,
           onInput: (e) => { mail.createEmail = e.target.value; },
         }),

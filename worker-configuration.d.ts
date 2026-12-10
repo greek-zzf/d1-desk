@@ -8,11 +8,16 @@ interface __BaseEnv_Env {
 	EMAIL: SendEmail;
 	AI: Ai;
 	ASSETS: Fetcher;
-	DOMAINS: "";
+	DOMAINS: string;
 	EMAIL_ADDRESSES: "";
+	LOGIN_EMAIL: string;
+	MAIL_FROM: string;
+	CF_ACCOUNT_ID: string;
 	AUTH_SECRET: string;
+	CF_API_TOKEN: string;
 	MIGRATION_KEY: string;
-	OLD_MAILBOX: DurableObjectNamespace /* MailboxDO from agentic-inbox */;
+	// Migration source. The agentic-inbox Worker is gone, so this binding is absent until that script exists again.
+	OLD_MAILBOX?: DurableObjectNamespace;
 }
 declare namespace Cloudflare {
 	interface GlobalProps {
@@ -25,7 +30,7 @@ type StringifyValues<EnvType extends Record<string, unknown>> = {
 	[Binding in keyof EnvType]: EnvType[Binding] extends string ? EnvType[Binding] : string;
 };
 declare namespace NodeJS {
-	interface ProcessEnv extends StringifyValues<Pick<Cloudflare.Env, "DOMAINS" | "EMAIL_ADDRESSES" | "AUTH_SECRET" | "MIGRATION_KEY">> {}
+	interface ProcessEnv extends StringifyValues<Pick<Cloudflare.Env, "DOMAINS" | "EMAIL_ADDRESSES" | "LOGIN_EMAIL" | "MAIL_FROM" | "CF_ACCOUNT_ID" | "AUTH_SECRET" | "CF_API_TOKEN" | "MIGRATION_KEY">> {}
 }
 
 // Begin runtime types

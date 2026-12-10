@@ -1,18 +1,14 @@
 import { clearCookie, json, makeCookie, originOk, readSession, type Session } from "./auth";
+import { consumeLoginCode, requestLoginCode, verifyLoginCode } from "./login";
 import {
   CfApiError,
-  deleteKvValue,
+  type CfAccount,
+  getAccount,
   getDatabase,
-  getKvValue,
-  getWorkerSettings,
   listAccounts,
+  listBillingHistory,
   listDatabases,
-  listKvKeys,
-  listKvNamespaces,
-  listWorkers,
-  putKvValue,
   queryD1,
-  queryWorkerLogs,
 } from "./cf";
 import { handleMailApi } from "./mail/api";
 import { handleMigrate } from "./mail/migrate";
@@ -48,6 +44,8 @@ export default {
   },
 } satisfies ExportedHandler<Env>;
 
+type Desk = Session & { token: string };
+
 async function handleApi(request: Request, env: Env, url: URL, ctx: ExecutionContext): Promise<Response> {
   if (!env.AUTH_SECRET) {
     return json({ error: "AUTH_SECRET is not configured" }, { status: 500 });
@@ -59,13 +57,20 @@ async function handleApi(request: Request, env: Env, url: URL, ctx: ExecutionCon
   const path = url.pathname;
   const method = request.method;
 
+  if (method === "GET" && path === "/api/login/config") {
+    return json({ email: env.LOGIN_EMAIL?.trim().toLowerCase() || "" });
+  }
+  if (method === "POST" && path === "/api/login/code") return sendLoginCode(request, env);
   if (method === "POST" && path === "/api/login") return login(request, env);
   if (method === "POST" && path === "/api/logout") {
     return json({ ok: true }, { headers: { "Set-Cookie": clearCookie(url.protocol === "https:") } });
   }
 
-  const session = await readSession(request, env.AUTH_SECRET);
-  if (!session) return json({ error: "Unauthorized" }, { status: 401 });
+  const authSession = await readSession(request, env.AUTH_SECRET);
+  if (!authSession) return json({ error: "Unauthorized" }, { status: 401 });
+  const cfToken = env.CF_API_TOKEN?.trim() || authSession.token;
+  if (!cfToken) return json({ error: "CF_API_TOKEN 未配置" }, { status: 500 });
+  const session: Desk = { ...authSession, token: cfToken };
 
   if (method === "GET" && path === "/api/session") {
     return json({
@@ -80,12 +85,10 @@ async function handleApi(request: Request, env: Env, url: URL, ctx: ExecutionCon
       return await handleMailApi(request, env, url, ctx);
     }
 
-    if (path.startsWith("/api/kv")) {
-      return await handleKvApi(request, session, url);
-    }
-
-    if (path.startsWith("/api/workers")) {
-      return await handleWorkersApi(request, session, url);
+    if (method === "GET" && path === "/api/billing/history") {
+      const page = Math.max(1, Number(url.searchParams.get("page") || 1) || 1);
+      const perPage = Math.min(50, Math.max(1, Number(url.searchParams.get("per_page") || 20) || 20));
+      return json(await listBillingHistory(session.token, session.accountId, { page, perPage }));
     }
 
     if (method === "GET" && path === "/api/databases") {
@@ -153,19 +156,57 @@ class JsonError extends Error {
   }
 }
 
+async function accountsForToken(token: string, accountId: string | undefined): Promise<CfAccount[]> {
+  const configured = accountId?.trim();
+  try {
+    const accounts = await listAccounts(token);
+    if (accounts.length > 0) return accounts;
+  } catch (error) {
+    if (!configured || !(error instanceof CfApiError)) throw error;
+    return [await accountOrExplain(token, configured)];
+  }
+  if (!configured) return [];
+  return [await accountOrExplain(token, configured)];
+}
+
+async function accountOrExplain(token: string, accountId: string): Promise<CfAccount> {
+  try {
+    return await getAccount(token, accountId);
+  } catch (error) {
+    if (error instanceof CfApiError) {
+      throw new CfApiError(
+        error.status,
+        "这个 API Token 不能访问 D1 Desk 所在的 Cloudflare 账号。felixzhou.dev@gmail.com 只用来收验证码。请在拥有 felix.garden 的账号（g6hqzht56f@privaterelay.appleid.com）里创建 Token，再执行 wrangler secret put CF_API_TOKEN。",
+      );
+    }
+    throw error;
+  }
+}
+
+async function sendLoginCode(request: Request, env: Env): Promise<Response> {
+  const body = await readJson<{ email?: string }>(request);
+  const result = await requestLoginCode(env, body.email ?? "");
+  if (!result.ok) return json({ error: result.error }, { status: result.status });
+  return json({ ok: true });
+}
+
 async function login(request: Request, env: Env): Promise<Response> {
-  const body = await readJson<{ token?: string; accountId?: string }>(request);
-  const token = body.token?.trim();
-  if (!token) return json({ error: "API token is required" }, { status: 400 });
+  const body = await readJson<{ email?: string; code?: string; accountId?: string }>(request);
+  const email = body.email ?? "";
+  const verified = await verifyLoginCode(env, email, body.code ?? "");
+  if (!verified.ok) return json({ error: verified.error }, { status: verified.status });
+
+  const token = env.CF_API_TOKEN?.trim();
+  if (!token) return json({ error: "CF_API_TOKEN 未配置" }, { status: 500 });
 
   let accounts;
   try {
-    accounts = await listAccounts(token);
+    accounts = await accountsForToken(token, env.CF_ACCOUNT_ID);
   } catch (error) {
     const message = error instanceof CfApiError ? error.message : "Token verification failed";
     return json({ error: message }, { status: 401 });
   }
-  if (accounts.length === 0) return json({ error: "This token has no account access" }, { status: 403 });
+  if (accounts.length === 0) return json({ error: "这个 Token 没有任何账号权限" }, { status: 403 });
 
   const chosen = body.accountId
     ? accounts.find((a) => a.id === body.accountId)
@@ -177,8 +218,9 @@ async function login(request: Request, env: Env): Promise<Response> {
     return json({ accounts, needAccount: true });
   }
 
+  await consumeLoginCode(env, email);
   const cookie = await makeCookie(
-    { token, accountId: chosen.id, accountName: chosen.name },
+    { accountId: chosen.id, accountName: chosen.name },
     env.AUTH_SECRET,
     new URL(request.url).protocol === "https:",
   );
@@ -188,7 +230,7 @@ async function login(request: Request, env: Env): Promise<Response> {
   );
 }
 
-async function tables(session: Session, databaseId: string): Promise<Response> {
+async function tables(session: Desk, databaseId: string): Promise<Response> {
   const result = await queryD1(
     session.token,
     session.accountId,
@@ -210,7 +252,7 @@ async function tables(session: Session, databaseId: string): Promise<Response> {
 }
 
 async function schemaOf(
-  session: Session,
+  session: Desk,
   databaseId: string,
   table: string,
 ): Promise<ColumnInfo[]> {
@@ -230,7 +272,7 @@ async function schemaOf(
   }));
 }
 
-async function tableSchemaGet(session: Session, databaseId: string, table: string): Promise<Response> {
+async function tableSchemaGet(session: Desk, databaseId: string, table: string): Promise<Response> {
   const columns = await schemaOf(session, databaseId, table);
   const master = await queryD1(
     session.token,
@@ -247,7 +289,7 @@ async function tableSchemaGet(session: Session, databaseId: string, table: strin
 }
 
 async function tableRowsGet(
-  session: Session,
+  session: Desk,
   databaseId: string,
   table: string,
   url: URL,
@@ -326,7 +368,7 @@ async function tableRowsGet(
 }
 
 async function tableInsert(
-  session: Session,
+  session: Desk,
   databaseId: string,
   table: string,
   request: Request,
@@ -347,7 +389,7 @@ async function tableInsert(
 }
 
 async function tableUpdate(
-  session: Session,
+  session: Desk,
   databaseId: string,
   table: string,
   request: Request,
@@ -375,7 +417,7 @@ async function tableUpdate(
 }
 
 async function tableDelete(
-  session: Session,
+  session: Desk,
   databaseId: string,
   table: string,
   request: Request,
@@ -395,89 +437,4 @@ async function tableDelete(
   return json({ result });
 }
 
-async function handleKvApi(request: Request, session: Session, url: URL): Promise<Response> {
-  const path = url.pathname;
-  const method = request.method;
 
-  if (method === "GET" && path === "/api/kv/namespaces") {
-    const namespaces = await listKvNamespaces(session.token, session.accountId);
-    namespaces.sort((a, b) => a.title.localeCompare(b.title));
-    return json({ namespaces });
-  }
-
-  const nsMatch = path.match(/^\/api\/kv\/namespaces\/([^/]+)(?:\/(.*))?$/);
-  if (!nsMatch) return json({ error: "Not found" }, { status: 404 });
-  const namespaceId = decodeURIComponent(nsMatch[1]);
-  const rest = nsMatch[2] ?? "";
-
-  if (method === "GET" && rest === "keys") {
-    const page = await listKvKeys(session.token, session.accountId, namespaceId, {
-      prefix: url.searchParams.get("prefix") || undefined,
-      cursor: url.searchParams.get("cursor") || undefined,
-      limit: Number(url.searchParams.get("limit") || 100) || 100,
-    });
-    return json(page);
-  }
-
-  const valueMatch = rest.match(/^values\/(.+)$/);
-  if (valueMatch) {
-    const key = decodeURIComponent(valueMatch[1]);
-    if (method === "GET") {
-      const data = await getKvValue(session.token, session.accountId, namespaceId, key);
-      return json({ key, ...data });
-    }
-    if (method === "PUT") {
-      const body = await readJson<{ value?: string; expiration_ttl?: number; metadata?: unknown }>(request);
-      if (typeof body.value !== "string") return json({ error: "value is required" }, { status: 400 });
-      await putKvValue(session.token, session.accountId, namespaceId, key, body.value, {
-        expiration_ttl: body.expiration_ttl,
-        metadata: body.metadata,
-      });
-      return json({ ok: true });
-    }
-    if (method === "DELETE") {
-      await deleteKvValue(session.token, session.accountId, namespaceId, key);
-      return json({ ok: true });
-    }
-  }
-
-  return json({ error: "Not found" }, { status: 404 });
-}
-
-async function handleWorkersApi(request: Request, session: Session, url: URL): Promise<Response> {
-  const path = url.pathname;
-  const method = request.method;
-
-  if (method === "GET" && path === "/api/workers") {
-    const workers = await listWorkers(session.token, session.accountId);
-    workers.sort((a, b) => a.id.localeCompare(b.id));
-    return json({ workers });
-  }
-
-  const logs = path.match(/^\/api\/workers\/([^/]+)\/logs$/);
-  if (logs && method === "GET") {
-    const name = decodeURIComponent(logs[1]);
-    const page = await queryWorkerLogs(session.token, session.accountId, name, {
-      since: url.searchParams.get("since") || undefined,
-      limit: Number(url.searchParams.get("limit") || 100) || 100,
-      q: url.searchParams.get("q") || undefined,
-      kind: url.searchParams.get("kind") || undefined,
-      offset: url.searchParams.get("offset") || undefined,
-    });
-    return json(page);
-  }
-
-  const detail = path.match(/^\/api\/workers\/([^/]+)$/);
-  if (detail && method === "GET") {
-    const name = decodeURIComponent(detail[1]);
-    let settings: Awaited<ReturnType<typeof getWorkerSettings>> | null = null;
-    try {
-      settings = await getWorkerSettings(session.token, session.accountId, name);
-    } catch (error) {
-      if (!(error instanceof CfApiError) || (error.status !== 404 && error.status !== 400)) throw error;
-    }
-    return json({ worker: { id: name }, settings });
-  }
-
-  return json({ error: "Not found" }, { status: 404 });
-}

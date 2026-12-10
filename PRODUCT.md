@@ -12,18 +12,18 @@ web
 
 ## Product Purpose
 
-D1 Desk 是账号级 Cloudflare 工作台：浏览与操作 D1、Workers KV、Workers，并用 Cloudflare Email Routing / Email Sending 收发邮件（含 AI 起草回复）。成功标准是开发者能更快完成查改数据与账号内资源巡检，并在同一处处理邮件，而不把 API Token 写入仓库或本地持久文件。
+D1 Desk 是账号级 Cloudflare 工作台：浏览与操作 D1、查看已生成账单，并用 Cloudflare Email Routing / Email Sending 收发邮件（含 AI 起草回复）。成功标准是开发者能更快完成查改数据与账号内资源巡检，并在同一处处理邮件。API Token 只放在 Worker Secret，不进仓库，也不进浏览器。
 
 ## Positioning
 
-相对 Cloudflare Dashboard 等邻近工具，D1 Desk 的差异在于：为日常数据操作优化的更快路径，以及把 D1、KV、Workers、邮件收进同一自托管工作台。
+相对 Cloudflare Dashboard 等邻近工具，D1 Desk 的差异在于：为日常数据操作优化的更快路径，以及把 D1、账单、邮件收进同一自托管工作台。
 
 ## Operating Context
 
-- 登录：粘贴 Cloudflare API Token；Token 仅存于 HttpOnly Cookie，不落盘、不进仓库。
+- 登录：向 `felixzhou.dev@gmail.com` 发送 6 位验证码，发件人是 `noreply@mail.felix.garden`。会话 Cookie 只有账号和过期时间。API Token 在 Worker Secret `CF_API_TOKEN`。邮件域名是 `mail.felix.garden`。
 - 本地：`pnpm dev`（Wrangler，默认 http://localhost:8788）。
 - 部署：Workers 自托管（`pnpm deploy` + `AUTH_SECRET`）。
-- 主要工作流：选账号 → D1 库/表浏览与 SQL、KV namespace/key 读写、Workers 列表与 bindings / 日志、邮件收发与 Agent 起草。
+- 主要工作流：选账号 → D1 库/表浏览与 SQL、账单记录、邮件收发与 Agent 起草。
 - 邮件依赖：域名 Email Routing（catch-all → 本 Worker）、可选 Email Sending、本项目 D1/R2 存元数据与附件；Agent 需 Workers AI 额度。
 
 ## Capabilities and Constraints
@@ -31,14 +31,13 @@ D1 Desk 是账号级 Cloudflare 工作台：浏览与操作 D1、Workers KV、Wo
 **已有能力**
 
 - D1：库列表、表浏览、单元格编辑、SQL 控制台、快捷键（⌘K 切库、⌘↵ 跑 SQL）。
-- KV：Namespace 列表、前缀筛选、游标分页、查看/编辑/删除/新建 key（可选 TTL）。
-- Workers：脚本列表与详情（handlers、usage model、bindings、compatibility flags、settings、Observability 日志）。
+- 账单：账号 Billing History，含时间、说明、状态、金额和发票链接。Token 需要 Billing Read。
 - 邮件：邮箱地址、收件箱/草稿、入站 Worker `email()` + postal-mime、出站 `send_email`、Agent 自动起草回复（不直接发送）。
 
 **硬约束（必须保留）**
 
 - 必须可自托管 / 部署到 Workers。
-- API Token 绝不落盘（仅会话 Cookie）。
+- API Token 只放在 Worker Secret，不进仓库，不进浏览器 Cookie。
 - 产品名：D1 Desk；界面现有中文文案与顶栏 `LEDGER` 标记为既有品牌痕迹。
 
 **未定 / 未要求**
@@ -50,7 +49,7 @@ D1 Desk 是账号级 Cloudflare 工作台：浏览与操作 D1、Workers KV、Wo
 
 - 名称：D1 Desk
 - 既有标记：顶栏 brand 含 `LEDGER`
-- 登录页定位文案方向：账号级工作台（D1、KV、Workers、邮件）
+- 登录页定位文案方向：账号级工作台（D1、账单、邮件）
 
 ## Evidence on Hand
 
@@ -60,6 +59,6 @@ D1 Desk 是账号级 Cloudflare 工作台：浏览与操作 D1、Workers KV、Wo
 ## Product Principles
 
 1. 速度优先于控制台完整性：日常数据操作路径要短。
-2. 一处收齐账号内常用面：D1、KV、Workers、邮件同工作台。
-3. 自托管与会话安全不可妥协：Workers 部署、Token 不落盘。
+2. 一处收齐账号内常用面：D1、账单、邮件同工作台。
+3. 自托管与会话安全不可妥协：Workers 部署、Token 只在 Worker Secret。
 4. 为个人开发者单账号场景设计，不为虚构的团队协作扩 scope。

@@ -1,8 +1,9 @@
 export type Session = {
-  token: string;
   accountId: string;
   accountName: string;
   exp: number;
+  /** Present only in cookies issued before email login. New cookies omit it. */
+  token?: string;
 };
 
 const COOKIE = "d1_desk";
@@ -31,7 +32,7 @@ async function hmacKey(secret: string): Promise<CryptoKey> {
   ]);
 }
 
-async function sign(secret: string, payload: string): Promise<string> {
+export async function signPayload(secret: string, payload: string): Promise<string> {
   const key = await hmacKey(secret);
   const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(payload));
   return b64urlEncode(sig);
@@ -53,7 +54,7 @@ export async function makeCookie(
 ): Promise<string> {
   const payload: Session = { ...session, exp: Date.now() + MAX_AGE_SEC * 1000 };
   const body = b64urlEncode(new TextEncoder().encode(JSON.stringify(payload)));
-  const sig = await sign(secret, body);
+  const sig = await signPayload(secret, body);
   const parts = [
     `${COOKIE}=${body}.${sig}`,
     "Path=/",
@@ -83,12 +84,14 @@ export async function readSession(request: Request, secret: string): Promise<Ses
   if (dot <= 0) return null;
   const body = raw.slice(0, dot);
   const sig = raw.slice(dot + 1);
-  const expected = await sign(secret, body);
+  const expected = await signPayload(secret, body);
   if (!(await signaturesEqual(sig, expected))) return null;
   try {
     const json = new TextDecoder().decode(b64urlDecode(body));
     const session = JSON.parse(json) as Session;
-    if (!session?.token || !session.accountId || session.exp < Date.now()) return null;
+    if (!session?.accountId || !session.accountName || typeof session.exp !== "number" || session.exp < Date.now()) {
+      return null;
+    }
     return session;
   } catch {
     return null;

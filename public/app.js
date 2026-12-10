@@ -1,13 +1,13 @@
 import { loadMailRoute, mailView, parseMailHash, resetMail } from "./mail.js";
-import { kvView, loadKvRoute, parseKvHash, resetKv } from "./kv.js";
-import { loadWorkersRoute, parseWorkersHash, resetWorkers, workersView } from "./workers.js";
+import { billingView, loadBilling, parseBillingHash, resetBilling } from "./billing.js";
 
 const app = document.getElementById("app");
 
 const state = {
   session: null,
-  loginToken: "",
-  showToken: false,
+  loginEmail: "felixzhou.dev@gmail.com",
+  loginCode: "",
+  codeSent: false,
   accounts: null,
   accountId: "",
   error: "",
@@ -104,8 +104,7 @@ export function formatTime(iso) {
 function parseHash() {
   const raw = decodeURIComponent(location.hash.replace(/^#/, "") || "/");
   if (raw === "/mail" || raw.startsWith("/mail/")) return parseMailHash(raw);
-  if (raw === "/kv" || raw.startsWith("/kv/")) return parseKvHash(raw);
-  if (raw === "/workers" || raw.startsWith("/workers/")) return parseWorkersHash(raw);
+  if (raw === "/billing" || raw.startsWith("/billing/")) return parseBillingHash(raw);
   const db = raw.match(/^\/db\/([^/]+)(?:\/(.*))?$/);
   if (!db) return { page: "home" };
   const rest = db[2] || "";
@@ -366,19 +365,19 @@ async function route() {
   state.busy = true;
   render();
   try {
-    if (state.databases.length === 0) await loadDatabases();
-    if (loc.page === "mail") {
+    if (loc.page !== "billing" && loc.page !== "mail" && state.databases.length === 0) await loadDatabases();
+    if (loc.page === "billing") {
+      state.db = null;
+      state.table = null;
+      try {
+        await loadBilling();
+      } catch (err) {
+        billing.error = err.message || "加载账单失败";
+      }
+    } else if (loc.page === "mail") {
       state.db = null;
       state.table = null;
       await loadMailRoute(loc);
-    } else if (loc.page === "kv") {
-      state.db = null;
-      state.table = null;
-      await loadKvRoute(loc);
-    } else if (loc.page === "workers") {
-      state.db = null;
-      state.table = null;
-      await loadWorkersRoute(loc);
     } else if (loc.page === "home") {
       state.db = null;
       state.table = null;
@@ -431,12 +430,8 @@ const ICONS = {
   keyBig: `<svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="#0f6a62" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3M18.5 4.5l3 3"/></svg>`,
   docBig: `<svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="#0f6a62" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>`,
   db: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#0f6a62" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>`,
-  kv: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#0f6a62" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M8 8v8M8 12l4-4M8 12l4 4M15 8v8"/></svg>`,
-  workers: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#0f6a62" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/><line x1="14" y1="4" x2="10" y2="20"/></svg>`,
+  bill: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#0f6a62" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2h9l5 5v15a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2z"/><path d="M14 2v6h6"/><path d="M8 13h8M8 17h5"/></svg>`,
   mail: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#0f6a62" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>`,
-  key: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#7a675f" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3M18.5 4.5l3 3"/></svg>`,
-  eye: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#7a675f" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>`,
-  eyeOff: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#7a675f" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" x2="22" y1="2" y2="22"/></svg>`,
   extLink: `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>`,
   check: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`,
   arrowLeft: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg>`,
@@ -461,7 +456,7 @@ function loginView() {
         // Left node 1: API Token
         h("div", { class: "topo-stage-node topo-token-node" },
           h("div", { class: "stage-icon", html: ICONS.keyBig }),
-          h("div", { class: "stage-label" }, "API Token"),
+          h("div", { class: "stage-label" }, "邮箱验证码"),
         ),
         // Arrow 1
         h("div", { class: "topo-stage-arrow", html: ICONS.topoArrow }),
@@ -473,10 +468,9 @@ function loginView() {
         // Branching SVG connector
         h("svg", { class: "topo-branch-svg", viewBox: "0 0 80 200", fill: "none" },
           h("path", { d: "M 0 100 L 25 100", stroke: "#0f6a62", "stroke-width": "2" }),
-          h("path", { d: "M 25 100 C 45 100 50 25 75 25", stroke: "#0f6a62", "stroke-width": "2" }),
-          h("path", { d: "M 25 100 C 45 100 50 75 75 75", stroke: "#0f6a62", "stroke-width": "2" }),
-          h("path", { d: "M 25 100 C 45 100 50 125 75 125", stroke: "#0f6a62", "stroke-width": "2" }),
-          h("path", { d: "M 25 100 C 45 100 50 175 75 175", stroke: "#0f6a62", "stroke-width": "2" }),
+          h("path", { d: "M 25 100 C 45 100 50 40 75 40", stroke: "#0f6a62", "stroke-width": "2" }),
+          h("path", { d: "M 25 100 C 45 100 50 100 75 100", stroke: "#0f6a62", "stroke-width": "2" }),
+          h("path", { d: "M 25 100 C 45 100 50 160 75 160", stroke: "#0f6a62", "stroke-width": "2" }),
         ),
         // Cloudflare Edge destination box
         h("div", { class: "topo-cf-box" },
@@ -487,15 +481,8 @@ function loginView() {
               h("span", { class: "cf-item-text" }, "D1 (Database)"),
             ),
             h("div", { class: "topo-cf-item" },
-              h("span", { class: "cf-item-icon", html: ICONS.kv }),
-              h("span", { class: "cf-item-text" }, "KV (Key-Value)"),
-            ),
-            h("div", { class: "topo-cf-item" },
-              h("span", { class: "cf-item-icon", html: ICONS.workers }),
-              h("div", { class: "cf-item-col" },
-                h("span", { class: "cf-item-text" }, "Workers"),
-                h("span", { class: "cf-item-sub" }, "(Compute)"),
-              ),
+              h("span", { class: "cf-item-icon", html: ICONS.bill }),
+              h("span", { class: "cf-item-text" }, "账单 (Billing)"),
             ),
             h("div", { class: "topo-cf-item" },
               h("span", { class: "cf-item-icon", html: ICONS.mail }),
@@ -508,20 +495,20 @@ function loginView() {
       // Security Guarantees Section
       h("div", { class: "security-guarantees-card" },
         h("div", { class: "sec-header" },
-          h("div", { class: "sec-title" }, "Zero-disk security guarantees"),
+          h("div", { class: "sec-title" }, "换电脑也能登录"),
           h("div", { class: "sec-icon", html: ICONS.shield }),
         ),
         h("div", { class: "sec-bullets" },
           h("div", { class: "sec-bullet" },
-            h("span", { class: "bullet-text" }, "• Ephemeral Storage Only"),
+            h("span", { class: "bullet-text" }, "• 验证码发到指定邮箱"),
             h("span", { class: "bullet-icon", html: ICONS.storage }),
           ),
           h("div", { class: "sec-bullet" },
-            h("span", { class: "bullet-text" }, "• No Persistent Disk Reads/Writes"),
+            h("span", { class: "bullet-text" }, "• API Token 只在 Worker Secret"),
             h("span", { class: "bullet-icon", html: ICONS.disk }),
           ),
           h("div", { class: "sec-bullet" },
-            h("span", { class: "bullet-text" }, "• In-Memory State Management"),
+            h("span", { class: "bullet-text" }, "• 会话 Cookie 不含 Token"),
             h("span", { class: "bullet-icon", html: ICONS.chip }),
           ),
         ),
@@ -537,7 +524,7 @@ function loginView() {
             h("span", { class: "dot-yellow" }),
             h("span", { class: "dot-green" }),
           ),
-          h("div", { class: "chrome-title" }, "AUTH_GATE // CLOUDFLARE_PROVISION"),
+          h("div", { class: "chrome-title" }, "AUTH_GATE // EMAIL_CODE"),
         ),
 
         h("div", { class: "terminal-body" },
@@ -546,7 +533,9 @@ function loginView() {
                 h("span", { class: "term-error-icon", html: ICONS.alert }),
                 h("div", { class: "term-error-body" },
                   h("div", { class: "term-error-msg" }, state.error),
-                  h("div", { class: "term-error-desc" }, "请确认 API Token 未失效，且拥有对应资源 Edit 权限及 Account Settings Read 权限。"),
+                  state.codeSent
+                    ? h("div", { class: "term-error-desc" }, "请核对邮箱里的 6 位数字。过期或多次错误后，重新发送。")
+                    : null,
                 ),
               )
             : null,
@@ -590,7 +579,7 @@ function loginView() {
                     },
                   },
                     h("span", { class: "btn-icon", html: ICONS.arrowLeft }),
-                    "更换 Token",
+                    "返回",
                   ),
                   h("button", {
                     class: "btn btn-primary",
@@ -604,68 +593,76 @@ function loginView() {
                   ),
                 ),
               )
-            : h("form", { class: "token-form", onSubmit: onLogin },
+            : h("form", { class: "token-form login-form", onSubmit: onLogin },
                 h("div", { class: "field-group" },
                   h("div", { class: "field-label-bar" },
-                    h("label", { for: "token" }, "API token"),
+                    h("label", { for: "login-email" }, "登录邮箱"),
                   ),
                   h("div", { class: "token-input-shell" },
-                    h("span", { class: "token-prefix-key", html: `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#7a675f" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3M18.5 4.5l3 3"/></svg>` }),
+                    h("span", { class: "token-prefix-key", html: ICONS.mail }),
                     h("input", {
-                      id: "token",
-                      type: state.showToken ? "text" : "password",
-                      autocomplete: "off",
+                      id: "login-email",
+                      type: "email",
+                      autocomplete: "username",
+                      inputmode: "email",
                       spellcheck: "false",
-                      placeholder: "••••••••••••••••••••••••••••••••",
-                      value: state.loginToken,
+                      placeholder: "you@example.com",
+                      value: state.loginEmail,
                       onInput: (e) => {
-                        state.loginToken = e.target.value.trim();
+                        state.loginEmail = e.target.value;
                       },
                     }),
-                    state.loginToken
-                      ? h("button", {
-                          type: "button",
-                          class: "token-suffix-btn",
-                          title: "清空",
-                          onClick: () => {
-                            state.loginToken = "";
-                            render();
+                  ),
+                ),
+                state.codeSent
+                  ? h("div", { class: "field-group" },
+                      h("div", { class: "field-label-bar" },
+                        h("label", { for: "login-code" }, "验证码"),
+                      ),
+                      h("div", { class: "token-input-shell" },
+                        h("input", {
+                          id: "login-code",
+                          type: "text",
+                          inputmode: "numeric",
+                          autocomplete: "one-time-code",
+                          maxlength: "6",
+                          spellcheck: "false",
+                          placeholder: "6 位数字",
+                          value: state.loginCode,
+                          onInput: (e) => {
+                            state.loginCode = e.target.value.replace(/\D/g, "").slice(0, 6);
                           },
-                        }, "×")
-                      : null,
-                    h("button", {
-                      type: "button",
-                      class: "token-suffix-btn",
-                      title: state.showToken ? "隐藏 Token" : "显示明文",
-                      onClick: () => {
-                        state.showToken = !state.showToken;
-                        render();
-                      },
-                    },
-                      h("span", { class: "btn-icon", html: state.showToken ? ICONS.eye : ICONS.eyeOff }),
-                    ),
-                  ),
-                ),
-
-                // Scopes / Permissions Row
+                        }),
+                      ),
+                    )
+                  : null,
                 h("div", { class: "scopes-spec-box" },
-                  h("div", { class: "scopes-pills-row" },
-                    h("span", { class: "scope-pill" }, "D1: Edit"),
-                    h("span", { class: "scope-pill" }, "KV: Edit"),
-                    h("span", { class: "scope-pill" }, "Workers: Read"),
-                    h("span", { class: "scope-pill" }, "Account: Read"),
+                  h("p", { class: "login-hint" },
+                    state.codeSent
+                      ? "验证码 10 分钟内有效。换一台电脑时，用同一邮箱再收一次即可。"
+                      : "验证码会发到这个邮箱。登录后，其他电脑也可以用同一邮箱进入。",
                   ),
                 ),
-
                 h("button", {
                   class: "btn btn-primary terminal-submit-btn",
                   type: "submit",
                   disabled: state.busy,
                 },
                   state.busy
-                    ? [h("span", { class: "btn-icon", html: ICONS.spinner }), "CONNECTING..."]
-                    : "VALIDATE & ENTER WORKSPACE",
+                    ? [h("span", { class: "btn-icon", html: ICONS.spinner }), state.codeSent ? "登录中…" : "发送中…"]
+                    : state.codeSent ? "登录" : "发送验证码",
                 ),
+                state.codeSent
+                  ? h("button", {
+                      class: "btn btn-ghost login-resend",
+                      type: "button",
+                      disabled: state.busy,
+                      onClick: (e) => {
+                        e.preventDefault();
+                        sendLoginCode();
+                      },
+                    }, "重新发送")
+                  : null,
               ),
         ),
       ),
@@ -673,19 +670,37 @@ function loginView() {
   );
 }
 
-async function onLogin(e) {
-  e?.preventDefault?.();
-  const token = state.loginToken?.trim();
-  if (!token) {
-    state.error = "请输入 Cloudflare API Token";
+async function sendLoginCode() {
+  const email = state.loginEmail.trim();
+  if (!email) {
+    state.error = "请输入邮箱";
     render();
     return;
   }
   await withBusy(async () => {
     state.error = "";
-    const body = state.accounts
-      ? { token, accountId: state.accountId }
-      : { token };
+    await api("/api/login/code", { body: { email } });
+    state.loginEmail = email;
+    state.codeSent = true;
+  });
+}
+
+async function onLogin(e) {
+  e?.preventDefault?.();
+  if (!state.codeSent && !state.accounts) {
+    await sendLoginCode();
+    return;
+  }
+  const email = state.loginEmail.trim();
+  const code = state.loginCode.trim();
+  if (!/^\d{6}$/.test(code)) {
+    state.error = "请输入 6 位验证码";
+    render();
+    return;
+  }
+  await withBusy(async () => {
+    state.error = "";
+    const body = state.accounts ? { email, code, accountId: state.accountId } : { email, code };
     const data = await api("/api/login", { body });
     if (data.needAccount) {
       state.accounts = data.accounts;
@@ -694,6 +709,7 @@ async function onLogin(e) {
     }
     state.session = { accountId: data.accountId, accountName: data.accountName };
     state.accounts = null;
+    state.loginCode = "";
     await loadDatabases();
   });
 }
@@ -708,7 +724,7 @@ function initials(name) {
 function topbar() {
   const hash = location.hash;
   const on = (href) => hash === href || hash.startsWith(`${href}/`);
-  const onD1 = !on("#/mail") && !on("#/kv") && !on("#/workers");
+  const onD1 = !on("#/mail") && !on("#/billing");
   const item = (href, label, active) => h("a", { class: `nav-i${active ? " on" : ""}`, href }, label);
   const accountName = state.session?.accountName || "";
   return h("header", { class: "top" },
@@ -724,8 +740,7 @@ function topbar() {
     ),
     h("nav", { class: "nav" },
       item("#/", "D1", onD1),
-      item("#/kv", "KV", on("#/kv")),
-      item("#/workers", "Workers", on("#/workers")),
+      item("#/billing", "账单", on("#/billing")),
       item("#/mail", "邮件", on("#/mail")),
     ),
     h("button", { class: "btn switch", onClick: () => { state.palette = true; state.paletteQ = ""; state.paletteIndex = 0; render(); document.getElementById("palette-q")?.focus(); } },
@@ -743,9 +758,8 @@ function topbar() {
 async function logout() {
   await api("/api/logout", { method: "POST" });
   resetMail();
-  resetKv();
-  resetWorkers();
-  Object.assign(state, { session: null, databases: [], db: null, tables: [], table: null, loginToken: "", accounts: null });
+  resetBilling();
+  Object.assign(state, { session: null, databases: [], db: null, tables: [], table: null, loginCode: "", codeSent: false, accounts: null });
   go("/");
   render();
 }
@@ -766,15 +780,10 @@ function homeView() {
         h("h3", {}, "邮箱"),
         h("p", { class: "lede" }, "Email Routing 入站，send_email 出站，元数据进 D1，附件进 R2。"),
       ),
-      h("a", { class: "card", href: "#/kv" },
-        h("div", { class: "kicker" }, "KV"),
-        h("h3", {}, "Workers KV"),
-        h("p", { class: "lede" }, "浏览 Namespace、按前缀列 key、查看与编辑 value。"),
-      ),
-      h("a", { class: "card", href: "#/workers" },
-        h("div", { class: "kicker" }, "WORKERS"),
-        h("h3", {}, "Workers"),
-        h("p", { class: "lede" }, "列出账号下脚本，查看 handlers、bindings、日志与配置。"),
+      h("a", { class: "card", href: "#/billing" },
+        h("div", { class: "kicker" }, "BILLING"),
+        h("h3", {}, "账单"),
+        h("p", { class: "lede" }, "查看这个 Cloudflare 账号已经生成的账单、金额和发票。"),
       ),
     ),
     h("div", { class: "home-head", style: "margin-top:28px" },
@@ -1247,14 +1256,15 @@ function paletteView() {
 function render() {
   const root = h("div", { class: "shell" });
   if (!state.session) {
-    app.replaceChildren(loginView(), state.toast ? h("div", { class: `toast ${state.toast.kind}` }, state.toast.message) : null);
+    const nodes = [loginView()];
+    if (state.toast) nodes.push(h("div", { class: `toast ${state.toast.kind}` }, state.toast.message));
+    app.replaceChildren(...nodes);
     return;
   }
   const loc = parseHash();
   let body = homeView();
   if (loc.page === "mail") body = mailView();
-  else if (loc.page === "kv") body = kvView();
-  else if (loc.page === "workers") body = workersView();
+  else if (loc.page === "billing") body = billingView();
   else if (state.db) body = workspace();
   root.append(topbar(), body);
   if (state.modal) root.append(modalView());
@@ -1265,8 +1275,7 @@ function render() {
 
 window.addEventListener("hashchange", route);
 window.addEventListener("mail-render", render);
-window.addEventListener("kv-render", render);
-window.addEventListener("workers-render", render);
+window.addEventListener("billing-render", render);
 window.addEventListener("keydown", (e) => {
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
     e.preventDefault();
@@ -1285,6 +1294,12 @@ window.addEventListener("keydown", (e) => {
 
 (async function init() {
   render();
+  try {
+    const cfg = await api("/api/login/config");
+    if (cfg.email) state.loginEmail = cfg.email;
+  } catch {
+    /* keep the default address */
+  }
   await loadSession();
   if (state.session) await route();
   else render();
